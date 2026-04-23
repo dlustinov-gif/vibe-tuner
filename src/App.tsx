@@ -64,7 +64,6 @@ export default function App() {
 
     if (valid && sample) {
       const prev = smoothFreqRef.current;
-      // Reset smoothing if jump is large (e.g. user changed string).
       const jumpedOctave =
         prev > 0 && Math.abs(Math.log2(sample.frequency / prev)) > 0.4;
       const next = jumpedOctave || prev === 0
@@ -101,7 +100,6 @@ export default function App() {
       return;
     }
 
-    // Hold last reading briefly to avoid flicker between frames.
     if (now - lastGoodAtRef.current < HOLD_MS && lastDisplayRef.current.hasSignal) {
       return;
     }
@@ -127,7 +125,7 @@ export default function App() {
       await engineRef.current.start();
       if (rafRef.current === null) rafRef.current = requestAnimationFrame(tick);
     } catch {
-      // status/error already updated by engine
+      /* status/error already set by engine */
     }
   }, [tick]);
 
@@ -142,163 +140,291 @@ export default function App() {
     if (engineRef.current) await engineRef.current.stop();
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      engineRef.current?.stop();
-    };
+  useEffect(() => () => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    engineRef.current?.stop();
   }, []);
 
   const listening = status === 'running' || status === 'starting';
+  const activeStringLabel =
+    display.hasSignal && mode === 'guitar'
+      ? `${display.noteLabel}${display.octave}`
+      : null;
 
   return (
-    <div className="app">
-      <header className="app__header">
-        <h1>Vibe Tuner</h1>
-        <p className="app__subtitle">
-          Web Audio · YIN pitch detection · works offline
-        </p>
+    <div className={`app ${display.inTune ? 'app--in-tune' : ''}`}>
+      <div className="bg-aura" aria-hidden />
+
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand__dot" />
+          <span className="brand__name">Vibe&nbsp;Tuner</span>
+        </div>
+        <ModeSwitch mode={mode} onChange={setMode} />
       </header>
 
-      <div className="mode-switch" role="tablist" aria-label="Tuner mode">
-        <button
-          role="tab"
-          aria-selected={mode === 'chromatic'}
-          className={mode === 'chromatic' ? 'mode-switch__btn is-active' : 'mode-switch__btn'}
-          onClick={() => setMode('chromatic')}
-        >
-          Chromatic
-        </button>
-        <button
-          role="tab"
-          aria-selected={mode === 'guitar'}
-          className={mode === 'guitar' ? 'mode-switch__btn is-active' : 'mode-switch__btn'}
-          onClick={() => setMode('guitar')}
-        >
-          Guitar Standard
-        </button>
-      </div>
+      <main className="stage">
+        <ArcMeter display={display} listening={listening} />
 
-      <main className="tuner">
-        <NoteDisplay display={display} running={listening} />
-        <CentsMeter display={display} running={listening} />
-        <FrequencyReadout display={display} />
-        {mode === 'guitar' && <StringHints active={display.noteLabel + display.octave} />}
+        <div className="readout">
+          <div className="readout__freq">
+            <span className="readout__num">
+              {display.hasSignal ? display.frequency.toFixed(2) : '—'}
+            </span>
+            <span className="readout__unit">Hz</span>
+          </div>
+          <div className="readout__cents">
+            {display.hasSignal
+              ? `${display.cents > 0 ? '+' : ''}${display.cents.toFixed(1)}\u00A0¢`
+              : listening ? 'Listening for a note…' : 'Ready when you are'}
+          </div>
+        </div>
+
+        {mode === 'guitar' && (
+          <StringRail active={activeStringLabel} />
+        )}
       </main>
 
-      <div className="controls">
-        {status === 'running' ? (
-          <button className="btn" onClick={handleStop}>Stop</button>
-        ) : (
-          <button
-            className="btn btn--primary"
-            onClick={handleStart}
-            disabled={status === 'starting'}
-          >
-            {status === 'starting' ? 'Starting…' : 'Start tuner'}
-          </button>
-        )}
-      </div>
-
-      <StatusLine status={status} error={error} display={display} />
-
-      <footer className="app__footer">
-        <span>Allow microphone access. No audio leaves your device.</span>
+      <footer className="dock">
+        <PrimaryButton
+          status={status}
+          onStart={handleStart}
+          onStop={handleStop}
+        />
+        <StatusLine status={status} error={error} display={display} />
       </footer>
     </div>
   );
 }
 
-function NoteDisplay({ display, running }: { display: DisplayState; running: boolean }) {
-  const showPlaceholder = !display.hasSignal;
+/* -------------------------------------------------------------------------- */
+/* Components                                                                  */
+/* -------------------------------------------------------------------------- */
+
+function ModeSwitch({
+  mode, onChange,
+}: { mode: Mode; onChange: (m: Mode) => void }) {
   return (
-    <div className={`note ${display.inTune ? 'note--in-tune' : ''}`}>
-      <div className="note__name">
-        {showPlaceholder ? (running ? '—' : '–') : display.noteLabel}
-      </div>
-      <div className="note__octave">
-        {!showPlaceholder ? display.octave : ''}
-      </div>
+    <div className="modes" role="tablist" aria-label="Tuner mode">
+      <div
+        className="modes__thumb"
+        style={{ transform: `translateX(${mode === 'guitar' ? '100%' : '0%'})` }}
+        aria-hidden
+      />
+      <button
+        role="tab"
+        aria-selected={mode === 'chromatic'}
+        className={`modes__btn ${mode === 'chromatic' ? 'is-active' : ''}`}
+        onClick={() => onChange('chromatic')}
+      >
+        Chromatic
+      </button>
+      <button
+        role="tab"
+        aria-selected={mode === 'guitar'}
+        className={`modes__btn ${mode === 'guitar' ? 'is-active' : ''}`}
+        onClick={() => onChange('guitar')}
+      >
+        Guitar
+      </button>
     </div>
   );
 }
 
-function CentsMeter({ display, running }: { display: DisplayState; running: boolean }) {
-  const pct = useMemo(() => {
-    if (!display.hasSignal) return 50;
-    return 50 + display.cents;
-  }, [display]);
+function ArcMeter({
+  display, listening,
+}: { display: DisplayState; listening: boolean }) {
+  // viewBox: 320 wide, 200 tall. Arc center (160, 180), radius 140, sweep 180°.
+  const cx = 160;
+  const cy = 180;
+  const r = 140;
+  const angleDeg = display.hasSignal ? (display.cents / 50) * 90 : 0;
+  const angleRad = (angleDeg - 90) * (Math.PI / 180); // -90° points up
+  const tipX = cx + Math.cos(angleRad) * (r - 12);
+  const tipY = cy + Math.sin(angleRad) * (r - 12);
 
   const ticks = useMemo(() => {
-    const out: number[] = [];
-    for (let c = -50; c <= 50; c += 10) out.push(c);
+    const out: { angle: number; major: boolean; label?: string }[] = [];
+    for (let c = -50; c <= 50; c += 5) {
+      const major = c % 10 === 0;
+      const label = major ? `${c > 0 ? '+' : ''}${c}` : undefined;
+      out.push({ angle: (c / 50) * 90, major, label });
+    }
     return out;
   }, []);
 
+  const arcPath = describeArc(cx, cy, r, -90, 90);
+  const inTuneArc = describeArc(cx, cy, r, -9, 9);
+
+  const stateClass = display.hasSignal
+    ? display.inTune
+      ? 'arc--in-tune'
+      : Math.abs(display.cents) > 25
+      ? 'arc--far'
+      : 'arc--near'
+    : '';
+
   return (
-    <div className={`meter ${display.inTune ? 'meter--in-tune' : ''}`}>
-      <div className="meter__track">
-        <div className="meter__zone" />
-        {ticks.map((c) => (
-          <div
-            key={c}
-            className={`meter__tick ${c === 0 ? 'meter__tick--zero' : ''}`}
-            style={{ left: `${50 + c}%` }}
-          >
-            {c === 0 || c === -50 || c === 50 ? (
-              <span className="meter__label">{c}</span>
-            ) : null}
-          </div>
-        ))}
-        <div
-          className="meter__needle"
-          style={{
-            left: `${pct}%`,
-            opacity: display.hasSignal ? 1 : 0.25,
-          }}
-          aria-hidden
+    <div className={`arc ${stateClass}`}>
+      <svg viewBox="0 0 320 200" className="arc__svg" aria-hidden>
+        <defs>
+          <linearGradient id="trackGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stopColor="rgba(255,255,255,0.04)" />
+            <stop offset="0.5" stopColor="rgba(255,255,255,0.10)" />
+            <stop offset="1" stopColor="rgba(255,255,255,0.04)" />
+          </linearGradient>
+          <radialGradient id="needleGlow" cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stopColor="var(--needle)" stopOpacity="0.55" />
+            <stop offset="1" stopColor="var(--needle)" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        <path d={arcPath} className="arc__track" stroke="url(#trackGrad)" />
+        <path d={inTuneArc} className="arc__sweet" />
+
+        {ticks.map((t, i) => {
+          const a = (t.angle - 90) * (Math.PI / 180);
+          const inner = t.major ? r - 16 : r - 9;
+          const outer = r - 2;
+          const x1 = cx + Math.cos(a) * inner;
+          const y1 = cy + Math.sin(a) * inner;
+          const x2 = cx + Math.cos(a) * outer;
+          const y2 = cy + Math.sin(a) * outer;
+          return (
+            <line
+              key={i}
+              x1={x1} y1={y1} x2={x2} y2={y2}
+              className={`arc__tick ${t.major ? 'arc__tick--major' : ''} ${t.angle === 0 ? 'arc__tick--zero' : ''}`}
+            />
+          );
+        })}
+
+        {ticks.filter((t) => t.label).map((t) => {
+          const a = (t.angle - 90) * (Math.PI / 180);
+          const lr = r - 32;
+          return (
+            <text
+              key={`l${t.angle}`}
+              x={cx + Math.cos(a) * lr}
+              y={cy + Math.sin(a) * lr + 4}
+              className="arc__label"
+              textAnchor="middle"
+            >
+              {t.label}
+            </text>
+          );
+        })}
+
+        <circle cx={tipX} cy={tipY} r="22" fill="url(#needleGlow)"
+          style={{ opacity: display.hasSignal ? 1 : 0 }} />
+        <line
+          x1={cx} y1={cy} x2={tipX} y2={tipY}
+          className="arc__needle"
+          style={{ opacity: display.hasSignal ? 1 : 0.18 }}
         />
-      </div>
-      <div className="meter__readout" aria-live="polite">
-        {display.hasSignal
-          ? `${display.cents > 0 ? '+' : ''}${display.cents.toFixed(1)} cents`
-          : running
-          ? 'Listening…'
-          : 'Stopped'}
+        <circle cx={cx} cy={cy} r="9" className="arc__pivot" />
+      </svg>
+
+      <div className="note">
+        <div className="note__name">
+          {display.hasSignal
+            ? formatNote(display.noteLabel).head
+            : listening ? '—' : '·'}
+          <span className="note__sharp">
+            {display.hasSignal ? formatNote(display.noteLabel).sharp : ''}
+          </span>
+        </div>
+        <div className="note__octave">
+          {display.hasSignal ? display.octave : ''}
+        </div>
       </div>
     </div>
   );
 }
 
-function FrequencyReadout({ display }: { display: DisplayState }) {
-  return (
-    <div className="freq">
-      {display.hasSignal ? `${display.frequency.toFixed(2)} Hz` : '— Hz'}
-    </div>
-  );
+function formatNote(label: string): { head: string; sharp: string } {
+  if (label.endsWith('#')) return { head: label[0], sharp: '♯' };
+  return { head: label, sharp: '' };
 }
 
-function StringHints({ active }: { active: string }) {
+function StringRail({ active }: { active: string | null }) {
   return (
-    <div className="strings">
+    <div className="rail" role="group" aria-label="Standard tuning">
       {STANDARD_TUNING.map((s) => (
         <div
           key={s.label}
-          className={`strings__chip ${active === s.label ? 'is-active' : ''}`}
+          className={`rail__chip ${active === s.label ? 'is-active' : ''}`}
         >
-          {s.label}
+          <span className="rail__name">{s.label[0]}</span>
+          <span className="rail__oct">{s.label.slice(1)}</span>
         </div>
       ))}
     </div>
   );
 }
 
+function PrimaryButton({
+  status, onStart, onStop,
+}: { status: TunerStatus; onStart: () => void; onStop: () => void }) {
+  if (status === 'running') {
+    return (
+      <button className="cta cta--stop" onClick={onStop}>
+        <span className="cta__icon" aria-hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20">
+            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+          </svg>
+        </span>
+        Stop
+      </button>
+    );
+  }
+  const starting = status === 'starting';
+  return (
+    <button
+      className="cta cta--start"
+      onClick={onStart}
+      disabled={starting}
+    >
+      <span className="cta__icon" aria-hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20">
+          <path d="M12 3a4 4 0 0 0-4 4v5a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4z" fill="currentColor" />
+          <path d="M5 12a7 7 0 0 0 14 0M12 19v3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none" />
+        </svg>
+      </span>
+      {starting ? 'Starting…' : 'Start tuner'}
+    </button>
+  );
+}
+
 function StatusLine({
   status, error, display,
 }: { status: TunerStatus; error: string | null; display: DisplayState }) {
-  if (error) return <div className="status status--error">⚠ {error}</div>;
-  if (status === 'idle') return <div className="status">Press Start to begin.</div>;
-  if (status === 'starting') return <div className="status">Requesting microphone…</div>;
-  if (!display.hasSignal) return <div className="status">No signal — play a note.</div>;
-  return <div className="status">Listening</div>;
+  let text: string;
+  let tone: 'muted' | 'warn' | 'error' | 'good' = 'muted';
+  if (error) { text = error; tone = 'error'; }
+  else if (status === 'idle') text = 'Press start, allow microphone — audio stays on your device.';
+  else if (status === 'starting') text = 'Requesting microphone access…';
+  else if (!display.hasSignal) { text = 'No signal — pluck a string.'; tone = 'warn'; }
+  else if (display.inTune) { text = 'In tune'; tone = 'good'; }
+  else text = display.cents < 0 ? 'Tune up ↑' : 'Tune down ↓';
+
+  return <div className={`status status--${tone}`} aria-live="polite">{text}</div>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Geometry helpers                                                            */
+/* -------------------------------------------------------------------------- */
+
+function polar(cx: number, cy: number, r: number, deg: number) {
+  const a = (deg - 90) * (Math.PI / 180);
+  return { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
+}
+
+function describeArc(
+  cx: number, cy: number, r: number, startDeg: number, endDeg: number,
+): string {
+  const start = polar(cx, cy, r, endDeg);
+  const end = polar(cx, cy, r, startDeg);
+  const largeArc = endDeg - startDeg <= 180 ? 0 : 1;
+  return `M ${start.x} ${start.y} A ${r} ${r} 0 ${largeArc} 0 ${end.x} ${end.y}`;
 }

@@ -6,13 +6,25 @@
  *
  * Reference: de Cheveigne & Kawahara (2002), "YIN, a fundamental frequency
  * estimator for speech and music".
+ *
+ * Tuned for plucked-string instruments (guitar/bass):
+ *  - 4096-sample window so the lowest guitar string (E2 ≈ 82 Hz) gets
+ *    enough periods even at 44.1/48 kHz to give YIN a stable estimate.
+ *  - Octave-error guard: strong 2nd/3rd harmonics on a guitar can fool
+ *    YIN into reporting double the true frequency. We re-check 2× and 3×
+ *    the period and prefer the lower fundamental when it's almost as
+ *    periodic.
+ *  - Slightly more permissive RMS gate so a decaying note isn't cut off
+ *    mid-sustain.
  */
 
-const BUFFER_SIZE = 2048;
+const BUFFER_SIZE = 4096;
 const HOP_SIZE = 1024;
-const YIN_THRESHOLD = 0.12;
+const YIN_THRESHOLD = 0.15;
+const OCTAVE_TOLERANCE = 1.15;
 const MIN_FREQ = 60;
 const MAX_FREQ = 1400;
+const MIN_RMS = 0.0025;
 
 class PitchProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -54,7 +66,7 @@ class PitchProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < N; i++) sumSq += frame[i] * frame[i];
     const rms = Math.sqrt(sumSq / N);
 
-    if (rms < 0.005) {
+    if (rms < MIN_RMS) {
       return { frequency: -1, clarity: 0, rms };
     }
 
@@ -99,10 +111,35 @@ class PitchProcessor extends AudioWorkletProcessor {
           minTau = tau;
         }
       }
-      if (minTau === -1 || minVal > 0.5) {
+      if (minTau === -1 || minVal > 0.6) {
         return { frequency: -1, clarity: 0, rms };
       }
       tauEstimate = minTau;
+    }
+
+    // Octave-error guard: a guitar's strong 2nd/3rd harmonic often makes
+    // YIN settle on a half/third-period dip. If 2τ or 3τ is also a clear
+    // dip (within OCTAVE_TOLERANCE of the chosen one), the real
+    // fundamental is the longer period.
+    const baseScore = yinBuffer[tauEstimate];
+    for (const mult of [2, 3]) {
+      const candidate = tauEstimate * mult;
+      if (candidate > tauMax) break;
+      // Look for the lowest point in a small window around k·τ.
+      const lo = Math.max(tauMin, candidate - mult);
+      const hi = Math.min(tauMax, candidate + mult);
+      let localMin = Infinity;
+      let localTau = -1;
+      for (let tau = lo; tau <= hi; tau++) {
+        if (yinBuffer[tau] < localMin) {
+          localMin = yinBuffer[tau];
+          localTau = tau;
+        }
+      }
+      if (localTau !== -1 && localMin < YIN_THRESHOLD * OCTAVE_TOLERANCE &&
+          localMin < baseScore * OCTAVE_TOLERANCE) {
+        tauEstimate = localTau;
+      }
     }
 
     // Step 5: parabolic interpolation around tauEstimate.
